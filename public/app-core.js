@@ -7815,12 +7815,15 @@
 
     // =========================================================================
     // ALERTAS EN TIEMPO REAL DE PIN POR WHATSAPP (SOLO SUPER ADMIN)
-    // Escucha USUARIOS donde VERIFICACION_PENDIENTE == true.
+    // Escucha USUARIOS (vendedores) y REPARTIDORES donde VERIFICACION_PENDIENTE == true.
     // IMPORTANTE: Nunca modifica VERIFICACION_PENDIENTE ni CODIGO_VERIFICACION
-    // para que la app de usuarios siga funcionando y valide el inicio de sesión.
+    // para que ambas apps sigan funcionando y validen el inicio de sesión.
     // =========================================================================
-    let _unsubAlertasPinSuperAdmin = null;
+    let _unsubAlertasPinUsuariosSA = null;
+    let _unsubAlertasPinRepartidoresSA = null;
     let _iniciandoEscuchaPinSuperAdmin = false;
+    let _alertasPinUsuariosRaw = [];
+    let _alertasPinRepartidoresRaw = [];
     let _alertasPinSuperAdminLista = [];
     let _alertasPinYaNotificadosSet = new Set();
     let _alertasPinEnviadosLocalMap = new Map();
@@ -7897,8 +7900,9 @@
         return '';
     }
 
-    function extraerDatosSolicitudPinUsuario(docId, data) {
+    function extraerDatosSolicitudPinPorColeccion(coleccion, docId, data) {
         const d = data || {};
+        const esRepartidor = coleccion === 'REPARTIDORES';
         const pendRaw = d.VERIFICACION_PENDIENTE;
         const verificacionPendiente = pendRaw === true || String(pendRaw || '').toUpperCase().trim() === 'TRUE';
         const codigo = String(d.CODIGO_VERIFICACION ?? d.codigo_verificacion ?? '').trim();
@@ -7906,14 +7910,23 @@
         const fechaClave = obtenerClaveFechaPinSA(fechaRaw);
         const fechaMs = obtenerTimestampMsPinSA(fechaRaw);
         const fechaTexto = formatearFechaPinLegibleSA(fechaRaw);
-        const nombre = String(d.USER_NOMBRE || d.NOMBRE || d.NOMBRE_NEGOCIO || d.nombre || 'Usuario').trim();
-        const telRaw = String(d.TELEFONO || d.WHATSAPP || d.CELULAR || d.telefono || docId || '').trim();
+        const nombre = esRepartidor
+            ? String(d.REPA_NOMBRE || d.REPA_NOMBRE_PILA || d.NOMBRE || d.USER_NOMBRE || d.nombre || 'Repartidor').trim()
+            : String(d.USER_NOMBRE || d.NOMBRE || d.NOMBRE_NEGOCIO || d.nombre || 'Vendedor').trim();
+        const telRaw = esRepartidor
+            ? String(d.REPA_WHATSAPP || d.REPA_TELEFONO || d.TELEFONO || d.WHATSAPP || d.telefono || docId || '').trim()
+            : String(d.TELEFONO || d.WHATSAPP || d.CELULAR || d.telefono || docId || '').trim();
         const telWa = normalizarTelWaMxPinSA(telRaw) || normalizarTelWaMxPinSA(docId);
         const whatsappEnviado = d.WHATSAPP_ENVIADO === true;
         const whatsappEnviadoCodigo = String(d.WHATSAPP_ENVIADO_CODIGO ?? '').trim();
         const whatsappEnviadoFecha = obtenerClaveFechaPinSA(d.WHATSAPP_ENVIADO_FECHA ?? '');
+        const docIdClean = String(docId || '').trim();
         return {
-            docId: String(docId || '').trim(),
+            coleccion,
+            esRepartidor,
+            tipoEtiqueta: esRepartidor ? 'REPARTIDOR' : 'VENDEDOR',
+            docId: docIdClean,
+            mapKey: `${coleccion}::${docIdClean}`,
             verificacionPendiente,
             codigo,
             fechaRaw,
@@ -7926,13 +7939,13 @@
             whatsappEnviado,
             whatsappEnviadoCodigo,
             whatsappEnviadoFecha,
-            claveUnica: `${String(docId || '').trim()}::${codigo}::${fechaClave}`
+            claveUnica: `${coleccion}::${docIdClean}::${codigo}::${fechaClave}`
         };
     }
 
     function esPinPendienteSinEnviar(item) {
         if (!item || !item.verificacionPendiente || !item.codigo) return false;
-        const local = _alertasPinEnviadosLocalMap.get(item.docId);
+        const local = _alertasPinEnviadosLocalMap.get(item.mapKey || item.docId);
         if (local && local.codigo === item.codigo && local.fechaClave === item.fechaClave) {
             return false;
         }
@@ -8049,9 +8062,10 @@
     }
 
     function construirMensajeWhatsappPinSA(item) {
-        const nombre = item && item.nombre ? item.nombre : 'cliente';
+        const nombre = item && item.nombre ? item.nombre : (item && item.esRepartidor ? 'repartidor' : 'cliente');
         const codigo = item && item.codigo ? item.codigo : '';
-        return `Hola ${nombre}, tu código de verificación para ingresar a la app es: *${codigo}*\n\nIngresa este código en la pantalla de inicio de sesión. No lo compartas con nadie.`;
+        const appTexto = item && item.esRepartidor ? 'la app de repartidores' : 'la app';
+        return `Hola ${nombre}, tu código de verificación para ingresar a ${appTexto} es: *${codigo}*\n\nIngresa este código en la pantalla de inicio de sesión. No lo compartas con nadie.`;
     }
 
     function renderizarModalAlertasPinSuperAdmin() {
@@ -8066,7 +8080,7 @@
             } else if (total > 0) {
                 subEl.textContent = `Todos enviados · ${total} esperando inicio de sesión`;
             } else {
-                subEl.textContent = 'Escucha en tiempo real de solicitudes';
+                subEl.textContent = 'Escucha en tiempo real (vendedores y repartidores)';
             }
         }
         if (total === 0) {
@@ -8079,6 +8093,9 @@
             const etiquetaEstado = pendienteEnvio
                 ? '<span style="font-size: 10px; font-weight: 800; color: #fecaca; background: #dc2626; padding: 2px 7px; border-radius: 999px;">PENDIENTE</span>'
                 : '<span style="font-size: 10px; font-weight: 800; color: #bbf7d0; background: #15803d; padding: 2px 7px; border-radius: 999px;">ENVIADO</span>';
+            const etiquetaTipo = item.esRepartidor
+                ? '<span style="font-size: 9.5px; font-weight: 800; color: #fed7aa; background: rgba(234, 88, 12, 0.35); border: 1px solid rgba(249, 115, 22, 0.55); padding: 1px 6px; border-radius: 5px; margin-right: 5px;">REPARTIDOR</span>'
+                : '<span style="font-size: 9.5px; font-weight: 800; color: #bae6fd; background: rgba(14, 165, 233, 0.25); border: 1px solid rgba(56, 189, 248, 0.45); padding: 1px 6px; border-radius: 5px; margin-right: 5px;">VENDEDOR</span>';
             const msgWa = construirMensajeWhatsappPinSA(item);
             const hrefWa = item.telWa ? `https://wa.me/${item.telWa}?text=${encodeURIComponent(msgWa)}` : '#';
             const telMostrar = item.telRaw || item.telWa || 'Sin teléfono';
@@ -8092,7 +8109,7 @@
                 <div class="${claseTarjeta}">
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
                         <div style="min-width: 0;">
-                            <div style="font-size: 13px; font-weight: 700; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escaparHtmlPinSA(item.nombre)}</div>
+                            <div style="display: flex; align-items: center; font-size: 13px; font-weight: 700; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${etiquetaTipo}<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escaparHtmlPinSA(item.nombre)}</span></div>
                             <div style="font-size: 11px; color: #94a3b8;">${escaparHtmlPinSA(telMostrar)} · ${escaparHtmlPinSA(item.fechaTexto)}</div>
                         </div>
                         ${etiquetaEstado}
@@ -8115,17 +8132,19 @@
         }).join('');
     }
 
-    async function marcarPinWhatsappEnviado(docId, codigo, fechaClave) {
+    async function marcarPinWhatsappEnviado(docId, codigo, fechaClave, coleccion = 'USUARIOS') {
         if (!docId) return;
+        const colDestino = coleccion === 'REPARTIDORES' ? 'REPARTIDORES' : 'USUARIOS';
+        const mapKey = `${colDestino}::${docId}`;
         // Actualización optimista inmediata para detener parpadeo y sonido al instante
-        _alertasPinEnviadosLocalMap.set(docId, { codigo: String(codigo || ''), fechaClave: String(fechaClave || '') });
+        _alertasPinEnviadosLocalMap.set(mapKey, { codigo: String(codigo || ''), fechaClave: String(fechaClave || '') });
         actualizarBotonAlertasPinSA();
         renderizarModalAlertasPinSuperAdmin();
         try {
             const db = await getFirestoreDbAsync();
             if (!db || !window.firebaseFirestore || !window.firebaseFirestore.doc || !window.firebaseFirestore.setDoc) return;
             const rawDb = (db && db.db) ? db.db : db;
-            const docRef = window.firebaseFirestore.doc(rawDb, 'USUARIOS', docId);
+            const docRef = window.firebaseFirestore.doc(rawDb, colDestino, docId);
             // Solo guarda campos de seguimiento; NO toca VERIFICACION_PENDIENTE ni CODIGO_VERIFICACION
             await window.firebaseFirestore.setDoc(docRef, {
                 WHATSAPP_ENVIADO: true,
@@ -8134,7 +8153,7 @@
                 WHATSAPP_ENVIADO_AT: new Date().toISOString()
             }, { merge: true });
         } catch (err) {
-            console.warn('Aviso guardando WHATSAPP_ENVIADO en USUARIOS:', err?.message || err);
+            console.warn(`Aviso guardando WHATSAPP_ENVIADO en ${colDestino}:`, err?.message || err);
         }
     }
 
@@ -8145,15 +8164,15 @@
             return;
         }
         // Permite abrir el enlace <a target="_blank"> y registra seguimiento sin afectar el PIN
-        marcarPinWhatsappEnviado(item.docId, item.codigo, item.fechaClave);
+        marcarPinWhatsappEnviado(item.docId, item.codigo, item.fechaClave, item.coleccion);
     }
 
     function manejarClickMarcarPinEnviadoSA(idx) {
         const item = _alertasPinSuperAdminLista[idx];
         if (!item) return;
-        marcarPinWhatsappEnviado(item.docId, item.codigo, item.fechaClave);
+        marcarPinWhatsappEnviado(item.docId, item.codigo, item.fechaClave, item.coleccion);
         if (typeof mostrarToastMini === 'function') {
-            mostrarToastMini('✅ Alerta silenciada. El PIN sigue activo para el usuario.');
+            mostrarToastMini('✅ Alerta silenciada. El PIN sigue activo para iniciar sesión.');
         }
     }
 
@@ -8187,16 +8206,70 @@
         _modalAlertasPinAbierto = false;
     }
 
+    function consolidarAlertasPinSuperAdmin() {
+        const items = _alertasPinUsuariosRaw.concat(_alertasPinRepartidoresRaw);
+        items.sort((a, b) => {
+            const aPend = esPinPendienteSinEnviar(a) ? 1 : 0;
+            const bPend = esPinPendienteSinEnviar(b) ? 1 : 0;
+            if (aPend !== bPend) return bPend - aPend;
+            return (b.fechaMs || 0) - (a.fechaMs || 0);
+        });
+
+        const clavesActivas = new Set(items.map((it) => it.claveUnica));
+        let hayNuevoSinEnviar = false;
+        let primerNuevo = null;
+
+        items.forEach((it) => {
+            if (esPinPendienteSinEnviar(it) && !_alertasPinYaNotificadosSet.has(it.claveUnica)) {
+                _alertasPinYaNotificadosSet.add(it.claveUnica);
+                hayNuevoSinEnviar = true;
+                if (!primerNuevo) primerNuevo = it;
+            }
+        });
+
+        // Limpia claves que ya no están pendientes para permitir futuras alertas limpias
+        Array.from(_alertasPinYaNotificadosSet).forEach((k) => {
+            if (!clavesActivas.has(k)) _alertasPinYaNotificadosSet.delete(k);
+        });
+
+        // Limpia mapa local si el usuario/repartidor ya validó o pidió un código nuevo
+        Array.from(_alertasPinEnviadosLocalMap.keys()).forEach((mapKey) => {
+            const match = items.find((it) => it.mapKey === mapKey);
+            const loc = _alertasPinEnviadosLocalMap.get(mapKey);
+            if (!match || !loc || match.codigo !== loc.codigo || match.fechaClave !== loc.fechaClave) {
+                _alertasPinEnviadosLocalMap.delete(mapKey);
+            }
+        });
+
+        _alertasPinSuperAdminLista = items;
+        actualizarBotonAlertasPinSA();
+        if (_modalAlertasPinAbierto) {
+            renderizarModalAlertasPinSuperAdmin();
+        }
+        if (hayNuevoSinEnviar) {
+            reproducirSonidoAlertaPin();
+            if (typeof mostrarToastMini === 'function' && primerNuevo) {
+                mostrarToastMini(`🔑 Nuevo PIN (${primerNuevo.tipoEtiqueta}) de ${primerNuevo.nombre}`);
+            }
+        }
+    }
+
     function detenerEscuchaVerificacionesPinSuperAdmin() {
-        if (_unsubAlertasPinSuperAdmin) {
-            try { _unsubAlertasPinSuperAdmin(); } catch (_) {}
-            _unsubAlertasPinSuperAdmin = null;
+        if (_unsubAlertasPinUsuariosSA) {
+            try { _unsubAlertasPinUsuariosSA(); } catch (_) {}
+            _unsubAlertasPinUsuariosSA = null;
+        }
+        if (_unsubAlertasPinRepartidoresSA) {
+            try { _unsubAlertasPinRepartidoresSA(); } catch (_) {}
+            _unsubAlertasPinRepartidoresSA = null;
         }
         _iniciandoEscuchaPinSuperAdmin = false;
         if (_timerRecordatorioPinSA) {
             clearInterval(_timerRecordatorioPinSA);
             _timerRecordatorioPinSA = null;
         }
+        _alertasPinUsuariosRaw = [];
+        _alertasPinRepartidoresRaw = [];
         _alertasPinSuperAdminLista = [];
         _alertasPinYaNotificadosSet.clear();
         _alertasPinEnviadosLocalMap.clear();
@@ -8216,7 +8289,7 @@
             detenerEscuchaVerificacionesPinSuperAdmin();
             return;
         }
-        if (_unsubAlertasPinSuperAdmin || _iniciandoEscuchaPinSuperAdmin) return;
+        if ((_unsubAlertasPinUsuariosSA && _unsubAlertasPinRepartidoresSA) || _iniciandoEscuchaPinSuperAdmin) return;
         _iniciandoEscuchaPinSuperAdmin = true;
         instalarDesbloqueoAudioPinSA();
         try {
@@ -8230,70 +8303,52 @@
                 return;
             }
             const rawDb = (db && db.db) ? db.db : db;
-            const q = window.firebaseFirestore.query(
-                window.firebaseFirestore.collection(rawDb, 'USUARIOS'),
-                window.firebaseFirestore.where('VERIFICACION_PENDIENTE', '==', true)
-            );
-            _unsubAlertasPinSuperAdmin = window.firebaseFirestore.onSnapshot(q, (snapshot) => {
-                const items = [];
-                snapshot.forEach((docSnap) => {
-                    const parsed = extraerDatosSolicitudPinUsuario(docSnap.id, docSnap.data());
-                    if (parsed.verificacionPendiente && parsed.codigo) {
-                        items.push(parsed);
-                    }
-                });
-                items.sort((a, b) => {
-                    const aPend = esPinPendienteSinEnviar(a) ? 1 : 0;
-                    const bPend = esPinPendienteSinEnviar(b) ? 1 : 0;
-                    if (aPend !== bPend) return bPend - aPend;
-                    return (b.fechaMs || 0) - (a.fechaMs || 0);
-                });
 
-                const clavesActivas = new Set(items.map((it) => it.claveUnica));
-                let hayNuevoSinEnviar = false;
-                let primerNuevo = null;
-
-                items.forEach((it) => {
-                    if (esPinPendienteSinEnviar(it) && !_alertasPinYaNotificadosSet.has(it.claveUnica)) {
-                        _alertasPinYaNotificadosSet.add(it.claveUnica);
-                        hayNuevoSinEnviar = true;
-                        if (!primerNuevo) primerNuevo = it;
-                    }
-                });
-
-                // Limpia claves que ya no están pendientes para permitir futuras alertas limpias
-                Array.from(_alertasPinYaNotificadosSet).forEach((k) => {
-                    if (!clavesActivas.has(k)) _alertasPinYaNotificadosSet.delete(k);
-                });
-
-                // Limpia mapa local si el usuario ya cerró sesión de verificación o pidió un código nuevo
-                Array.from(_alertasPinEnviadosLocalMap.keys()).forEach((docId) => {
-                    const match = items.find((it) => it.docId === docId);
-                    const loc = _alertasPinEnviadosLocalMap.get(docId);
-                    if (!match || !loc || match.codigo !== loc.codigo || match.fechaClave !== loc.fechaClave) {
-                        _alertasPinEnviadosLocalMap.delete(docId);
-                    }
-                });
-
-                _alertasPinSuperAdminLista = items;
-                actualizarBotonAlertasPinSA();
-                if (_modalAlertasPinAbierto) {
-                    renderizarModalAlertasPinSuperAdmin();
-                }
-                if (hayNuevoSinEnviar) {
-                    reproducirSonidoAlertaPin();
-                    if (typeof mostrarToastMini === 'function' && primerNuevo) {
-                        mostrarToastMini(`🔑 Nuevo PIN solicitado por ${primerNuevo.nombre}`);
-                    }
-                }
-            }, (err) => {
+            const manejarErrorEscucha = (coleccion, err) => {
                 if (typeof window._esErrorAsercionFirestore === 'function' && window._esErrorAsercionFirestore(err)) {
                     window._firestoreFatalError = true;
                     detenerEscuchaVerificacionesPinSuperAdmin();
                     return;
                 }
-                console.warn('Aviso escucha USUARIOS (VERIFICACION_PENDIENTE):', err?.message || err);
-            });
+                console.warn(`Aviso escucha ${coleccion} (VERIFICACION_PENDIENTE):`, err?.message || err);
+            };
+
+            if (!_unsubAlertasPinUsuariosSA) {
+                const qUsuarios = window.firebaseFirestore.query(
+                    window.firebaseFirestore.collection(rawDb, 'USUARIOS'),
+                    window.firebaseFirestore.where('VERIFICACION_PENDIENTE', '==', true)
+                );
+                _unsubAlertasPinUsuariosSA = window.firebaseFirestore.onSnapshot(qUsuarios, (snapshot) => {
+                    const items = [];
+                    snapshot.forEach((docSnap) => {
+                        const parsed = extraerDatosSolicitudPinPorColeccion('USUARIOS', docSnap.id, docSnap.data());
+                        if (parsed.verificacionPendiente && parsed.codigo) {
+                            items.push(parsed);
+                        }
+                    });
+                    _alertasPinUsuariosRaw = items;
+                    consolidarAlertasPinSuperAdmin();
+                }, (err) => manejarErrorEscucha('USUARIOS', err));
+            }
+
+            if (!_unsubAlertasPinRepartidoresSA) {
+                const qRepa = window.firebaseFirestore.query(
+                    window.firebaseFirestore.collection(rawDb, 'REPARTIDORES'),
+                    window.firebaseFirestore.where('VERIFICACION_PENDIENTE', '==', true)
+                );
+                _unsubAlertasPinRepartidoresSA = window.firebaseFirestore.onSnapshot(qRepa, (snapshot) => {
+                    const items = [];
+                    snapshot.forEach((docSnap) => {
+                        const parsed = extraerDatosSolicitudPinPorColeccion('REPARTIDORES', docSnap.id, docSnap.data());
+                        if (parsed.verificacionPendiente && parsed.codigo) {
+                            items.push(parsed);
+                        }
+                    });
+                    _alertasPinRepartidoresRaw = items;
+                    consolidarAlertasPinSuperAdmin();
+                }, (err) => manejarErrorEscucha('REPARTIDORES', err));
+            }
+
             actualizarBotonAlertasPinSA();
         } catch (err) {
             if (typeof window._esErrorAsercionFirestore === 'function' && window._esErrorAsercionFirestore(err)) {
